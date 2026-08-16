@@ -1,0 +1,64 @@
+{
+  // ---------------------------------------------------------------------
+  // FoodBucket security rules (Realtime Database)
+  //
+  // Roles live at users/{uid}/role: "pending" | "user" | "admin" | "rejected".
+  // - pending:  just signed in, waiting on an admin. Can't read /foods.
+  // - user:     approved. Can read everything, add foods, edit/delete their own.
+  // - admin:    can approve/reject/promote members and edit/delete any food.
+  // - rejected: signed in but denied access; treated like "no access".
+  //
+  // Bootstrapping: the very first person to ever sign in is automatically
+  // made an admin (see ensureUserProfile in src/firebase/users.js) — no
+  // Cloud Function or manual console step required. This is enforced below
+  // by only allowing a self-created "admin" user node while the singleton
+  // system/meta node doesn't exist yet.
+  //
+  // Note for a small private-friend-group app: this bootstrap intentionally
+  // trusts "whoever gets there first". If you ever need to fix admin access
+  // by hand, open Firebase Console -> Realtime Database -> users/{uid} and
+  // set role to "admin" directly.
+  //
+  // Realtime Database rules can't define reusable functions the way
+  // Firestore's rules language can, so the same "am I an admin?" check is
+  // repeated inline at each path below.
+  // ---------------------------------------------------------------------
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    // Singleton bootstrap flag: exists once the first admin has been created.
+    "system": {
+      "meta": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || root.child('users').child(auth.uid).child('role').val() === 'admin')",
+        ".validate": "newData.child('adminExists').val() === true"
+      }
+    },
+
+    "users": {
+      ".read": "auth != null",
+      ".indexOn": ["role", "createdAt"],
+
+      "$uid": {
+        // You may only ever create YOUR OWN node, and only as "pending" —
+        // unless no admin exists yet anywhere in the project, in which case
+        // you may create yourself as "admin" (the one-time bootstrap).
+        // Any other write (approve, reject, promote, demote, edit, delete)
+        // requires an admin.
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('role').val() === 'admin' || (auth.uid === $uid && !data.exists() && (newData.child('role').val() === 'pending' || (newData.child('role').val() === 'admin' && !root.child('system').child('meta').exists()))))"
+      }
+    },
+
+    "foods": {
+      ".read": "auth != null && (root.child('users').child(auth.uid).child('role').val() === 'user' || root.child('users').child(auth.uid).child('role').val() === 'admin')",
+      ".indexOn": ["createdAt"],
+
+      "$foodId": {
+        // Admins can write any food. Approved users can create a food with
+        // themselves as the owner, and edit/delete only foods they own.
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('role').val() === 'admin' || (root.child('users').child(auth.uid).child('role').val() === 'user' && ((!data.exists() && newData.child('addedBy').val() === auth.uid) || (data.exists() && data.child('addedBy').val() === auth.uid))))"
+      }
+    }
+  }
+}
